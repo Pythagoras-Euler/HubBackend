@@ -95,6 +95,10 @@ async def patch_client_global_config(request: Request, response: Response, autho
     config = json.loads(t[0][0])
 
     data = await request.json()
+    incoming_config = data.get("config") if isinstance(data, dict) else None
+    if not isinstance(incoming_config, dict) or ("ui_style" in incoming_config and incoming_config["ui_style"] not in ("classic", "dispatch")):
+        response.status_code = 400
+        return {"error": "Invalid client UI style or configuration."}
 
     for key in ["logo", "banner", "bgimage"]:
         if key not in data["assets"] or data["assets"][key] == "":
@@ -116,7 +120,7 @@ async def patch_client_global_config(request: Request, response: Response, autho
 
     try:
         newconfig = data["config"]
-        whitelist = ["abbr", "name", "color", "name_color", "theme_main_color", "theme_background_color", "theme_darken_ratio", "distance_unit", "use_highest_role_color", "domain", "api_host", "plugins", "logo_key", "banner_key", "bgimage_key", "truckersmp_vtc_id", "gallery"]
+        whitelist = ["abbr", "name", "color", "name_color", "theme_main_color", "theme_background_color", "theme_darken_ratio", "ui_style", "distance_unit", "use_highest_role_color", "domain", "api_host", "plugins", "logo_key", "banner_key", "bgimage_key", "truckersmp_vtc_id", "gallery"]
         blacklist = ["abbr", "domain", "api_host", "plugins", "logo_key", "banner_key", "bgimage_key", "gallery"]
 
         keys = list(newconfig.keys())
@@ -297,6 +301,7 @@ def init(config: dict, print_log: bool = False):
             "theme_main_color": "",
             "theme_background_color": "",
             "theme_darken_ratio": 0.0,
+            "ui_style": "classic",
             "distance_unit": config["distance_unit"],
             "use_highest_role_color": False,
             "domain": urlparse(config["frontend_urls"]["member"]).netloc,
