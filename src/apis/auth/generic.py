@@ -60,7 +60,10 @@ async def post_password(request: Request, response: Response):
             response.status_code = 503
             return {"error": ml.tr(request, "captcha_api_inaccessible")}
 
-    await app.db.execute(dhrid, f"SELECT uid, password FROM user_password WHERE email = '{email}'")
+    # The verified user email is authoritative. Joining by uid also allows
+    # accounts affected by older email changes to use their current address.
+    # Pending registrations still need their original password-login flow.
+    await app.db.execute(dhrid, f"SELECT p.uid, p.password FROM user_password p JOIN user u ON u.uid = p.uid WHERE (u.email != 'pending' AND u.email = '{email}') OR (u.email = 'pending' AND p.email = '{email}')")
     t = await app.db.fetchall(dhrid)
     if len(t) == 0:
         response.status_code = 401
@@ -472,8 +475,13 @@ async def post_email(request: Request, response: Response, secret: str, authoriz
     if operation.startswith("update-email/") or operation.startswith("register/"):
         # on email register, the email in user table is "pending"
         await app.db.execute(dhrid, f"UPDATE user SET email = '{email}' WHERE uid = {uid}")
+        # Keep the credential address in the same transaction without changing
+        # the hash or enabling password login for accounts that disabled it.
+        await app.db.execute(dhrid, f"UPDATE user_password SET email = '{email}' WHERE uid = {uid}")
+        if operation.startswith("update-email/"):
+            # A link delivered to the former address must not reset credentials.
+            await app.db.execute(dhrid, f"DELETE FROM email_confirmation WHERE uid = {uid} AND operation LIKE 'reset-password/%'")
         await app.db.execute(dhrid, f"DELETE FROM email_confirmation WHERE uid = {uid} AND secret = '{secret}'")
-        app.redis.hset(f"uinfo:{uid}", mapping = {"email": email if "@" in email else ""}) # use "" when email is invalid
 
     elif operation.startswith("reset-password/"):
         data = await request.json()
@@ -496,5 +504,9 @@ async def post_email(request: Request, response: Response, secret: str, authoriz
         await app.db.execute(dhrid, f"DELETE FROM email_confirmation WHERE uid = {uid} AND secret = '{secret}'")
 
     await app.db.commit(dhrid)
+
+    if operation.startswith("update-email/") or operation.startswith("register/"):
+        # Publish the new address only after both database records are committed.
+        app.redis.hset(f"uinfo:{uid}", mapping = {"email": email if "@" in email else ""})
 
     return Response(status_code=204)

@@ -974,6 +974,10 @@ def validateConfig(cfg):
             if embed_type in ["announcement_forwarding", "event_forwarding", "event_upcoming_forwarding"]:
                 if 'is_private' not in cfg[embed_type][i].keys():
                     cfg[embed_type][i]["is_private"] = None
+            if embed_type == "announcement_forwarding":
+                language = cfg[embed_type][i].get("language")
+                if language not in (None, "", "zh", "en"):
+                    raise ValueError("Announcement forwarding language must be zh or en")
             if embed_type in ["event_upcoming_forwarding"]:
                 if 'seconds_ahead' not in cfg[embed_type][i].keys():
                     cfg[embed_type][i]["seconds_ahead"] = 3600

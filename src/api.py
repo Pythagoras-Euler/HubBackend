@@ -26,6 +26,13 @@ async def startup_event(app):
     from public_ids import PublicIDs
     app.public_ids = PublicIDs.from_env()
     await app.db.create_pool()
+    from announcement_languages import SCHEMA
+    await app.db.new_conn("announcement-schema", db_name=app.config.db_name)
+    try:
+        await app.db.execute("announcement-schema", SCHEMA)
+        await app.db.commit("announcement-schema")
+    finally:
+        await app.db.close_conn("announcement-schema")
     rid = "public-id-startup"
     await app.db.new_conn(rid, db_name=app.config.db_name)
     try:
@@ -62,6 +69,8 @@ async def startup_event(app):
     loop.create_task(active_loop(app))
     from functions.truckersmp_identity import sync_loop as tmp_identity_loop
     loop.create_task(tmp_identity_loop(app))
+    from functions.fleet_population import sync_loop as population_loop
+    loop.create_task(population_loop(app))
 
     if "event" in app.config.plugins:
         from plugins.event import EventNotification
@@ -220,7 +229,10 @@ class HubMiddleware(BaseHTTPMiddleware):
                 err = traceback.format_exc()
                 await tracebackHandler(request, exc, err)
 
-        if request.method != "GET" and real_path.split("/")[1] not in ["tracksim", "trucky", "truckershub", "custom-tracker", "unitracker"]:
+        gallery_upload = (request.method == "POST" and real_path == "/client/gallery/images"
+                          and request.query_params.get("source", "upload") == "upload"
+                          and request.headers.get("content-type", "").split(";")[0].strip() == "application/octet-stream")
+        if request.method != "GET" and not gallery_upload and real_path.split("/")[1] not in ["tracksim", "trucky", "truckershub", "custom-tracker", "unitracker"]:
             if "content-type" in request.headers.keys():
                 if request.headers["content-type"] != "application/json":
                     return JSONResponse({"error": "Content-Type must be application/json"}, status_code=400)

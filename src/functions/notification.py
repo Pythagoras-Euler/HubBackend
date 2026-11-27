@@ -218,7 +218,7 @@ async def notification(request, notification_type, uid, content, no_drivershub_n
                 "timestamp": datetime.now(timezone.utc).isoformat(), "color": int(app.config.hex_color, 16)}]})
 
 async def notification_to_everyone(request, notification_type, content, no_drivershub_notification = False, \
-        no_discord_notification = False, discord_embed = {}, only_to_members = False):
+        no_discord_notification = False, discord_embed = {}, only_to_members = False, target_language = None):
     if notification_type not in copy.deepcopy(NOTIFICATION_SETTINGS).keys():
         return
 
@@ -253,7 +253,6 @@ async def notification_to_everyone(request, notification_type, content, no_drive
                     regular_dh_uid.append(tt[0])
                 if "discord" in d:
                     regular_dc_uid.append(tt[0])
-            break
 
     await app.db.execute(dhrid, "SELECT uid, sval FROM settings WHERE skey = 'discord-notification'")
     channelids = {}
@@ -269,6 +268,13 @@ async def notification_to_everyone(request, notification_type, content, no_drive
     for uid in priority_dc_uid + priority_dh_uid + regular_dc_uid + regular_dh_uid:
         if uid not in userlang.keys():
             userlang[uid] = app.config.language
+
+    if target_language is not None:
+        from announcement_languages import normalize_language
+        priority_dh_uid = [uid for uid in priority_dh_uid if normalize_language(userlang[uid]) == target_language]
+        regular_dh_uid = [uid for uid in regular_dh_uid if normalize_language(userlang[uid]) == target_language]
+        priority_dc_uid = [uid for uid in priority_dc_uid if normalize_language(userlang[uid]) == target_language]
+        regular_dc_uid = [uid for uid in regular_dc_uid if normalize_language(userlang[uid]) == target_language]
 
     if not no_drivershub_notification:
         t = int(time.time())

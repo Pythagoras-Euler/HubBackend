@@ -50,7 +50,7 @@ class PublicResolver(aiohttp.abc.AbstractResolver):
         pass
 
 
-async def fetch_image(url):
+async def fetch_image(url, max_bytes=MAX_BYTES):
     checked_url(url)
     # The validating resolver supplies the exact connection addresses: no DNS-rebinding gap.
     connector = aiohttp.TCPConnector(resolver=PublicResolver(), use_dns_cache=False, limit=2)
@@ -58,13 +58,13 @@ async def fetch_image(url):
         async with session.get(url, allow_redirects=False, headers={'Accept':'image/png,image/jpeg,image/webp','Accept-Encoding':'identity'}) as response:
             if response.status != 200 or response.headers.get('Content-Encoding', 'identity') != 'identity':
                 raise ValueError('Image unavailable or redirects are not supported')
-            if response.content_length is not None and response.content_length > MAX_BYTES:
-                raise ValueError('Image must be at most 2 MiB')
+            if response.content_length is not None and response.content_length > max_bytes:
+                raise ValueError('Image exceeds size limit')
             data = bytearray()
             async for chunk in response.content.iter_chunked(65536):
                 data.extend(chunk)
-                if len(data) > MAX_BYTES:
-                    raise ValueError('Image must be at most 2 MiB')
+                if len(data) > max_bytes:
+                    raise ValueError('Image exceeds size limit')
             return bytes(data)
 
 

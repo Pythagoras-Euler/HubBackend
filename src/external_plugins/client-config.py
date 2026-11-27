@@ -6,6 +6,8 @@
 
 import os
 import uuid
+import asyncio
+import aiohttp
 from urllib.parse import urlparse
 
 import pymysql
@@ -15,6 +17,13 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 from functions import *
+from gallery import FAVORITES_SCHEMA, normalize_gallery
+from functions.gallery import get_gallery, upload_gallery_image, get_gallery_asset, favorite_gallery_image, validate_new_images
+
+
+def public_client_config(config):
+    return {**config, 'gallery': [item for item in config.get('gallery', [])
+                               if item.get('visible', True) or item.get('pinned', False)]}
 
 
 async def get_client_global_config(request: Request, response: Response, authorization: str = Header(None)):
@@ -23,7 +32,7 @@ async def get_client_global_config(request: Request, response: Response, authori
 
     config = app.redis.get("client-config:meta")
     if config is not None:
-        return json.loads(config)
+        return public_client_config(json.loads(config))
 
     await app.db.new_conn(dhrid, db_name = app.config.db_name)
 
@@ -37,7 +46,7 @@ async def get_client_global_config(request: Request, response: Response, authori
     app.redis.expire("client-config:meta", 86400)
 
     config = json.loads(t[0][0])
-    return config
+    return public_client_config(config)
 
 async def get_client_assets(request: Request, response: Response, key: str):
     app = request.app
@@ -177,21 +186,31 @@ async def patch_client_global_config_gallery(request: Request, response: Respons
     data = await request.json()
 
     try:
-        gallery = data["gallery"]
+        gallery = normalize_gallery(data["gallery"], app.config.prefix)
+        await app.db.extend_conn(dhrid, 300)
+        await validate_new_images(gallery, config.get('gallery', []), app.config.prefix)
         if len(json.dumps(gallery, indent=4)) >= 100000:
             response.status_code = 400
             return {"error": "Too many URLs or URLs too long"}
+        # Re-read the full config under a row lock after remote validation so
+        # concurrent settings updates are preserved.
+        await app.db.execute(dhrid, "SELECT sval FROM settings WHERE skey = 'client-config/meta' FOR UPDATE")
+        latest = await app.db.fetchone(dhrid)
+        config = json.loads(latest[0])
         config["gallery"] = gallery
         config = json.dumps(config)
 
-        await app.db.execute(dhrid, f"UPDATE settings SET sval = '{convertQuotation(config)}' WHERE skey = 'client-config/meta'")
+        await app.db.execute(dhrid, "UPDATE settings SET sval = %s WHERE skey = 'client-config/meta'", (config,))
         await app.db.commit(dhrid)
 
         app.redis.set("client-config:meta", config)
         app.redis.expire("client-config:meta", 86400)
-    except:
+    except (ValueError, TypeError, KeyError) as exc:
         response.status_code = 400
-        return {"error": "Error occurred when saving config"}
+        return {"error": str(exc)}
+    except (asyncio.TimeoutError, aiohttp.ClientError, OSError):
+        response.status_code = 503
+        return {"error": "Image source unavailable; gallery unchanged"}
 
     return Response(status_code=204)
 
@@ -270,6 +289,10 @@ def init(config: dict, print_log: bool = False):
         APIRoute("/client/assets/{key}", get_client_assets, methods=["GET"], response_class=JSONResponse),
         APIRoute("/client/config/global", patch_client_global_config, methods=["PATCH"], response_class=JSONResponse),
         APIRoute("/client/config/global/gallery", patch_client_global_config_gallery, methods=["PATCH"], response_class=JSONResponse),
+        APIRoute("/client/gallery", get_gallery, methods=["GET"], response_class=JSONResponse),
+        APIRoute("/client/gallery/images", upload_gallery_image, methods=["POST"], response_class=JSONResponse),
+        APIRoute("/client/gallery/assets/{digest}", get_gallery_asset, methods=["GET"]),
+        APIRoute("/client/gallery/{identity}/favorite", favorite_gallery_image, methods=["PUT"], response_class=JSONResponse),
         APIRoute("/client/config/user", get_client_user_config, methods=["GET"], response_class=JSONResponse),
         APIRoute("/client/config/user", patch_client_user_config, methods=["PATCH"], response_class=JSONResponse)
     ]
@@ -280,6 +303,7 @@ def init(config: dict, print_log: bool = False):
     # Initial setup
     conn = pymysql.connect(host = config["db_host"], port = config["db_port"], user = config["db_user"], passwd = config["db_password"], db = config["db_name"])
     cur = conn.cursor()
+    cur.execute(FAVORITES_SCHEMA)
     cur.execute("CREATE TABLE IF NOT EXISTS ext_assets (akey TEXT, aval MEDIUMTEXT)")
     for k in ["logo", "banner", "bgimage"]:
         cur.execute(f"SELECT * FROM ext_assets WHERE akey='client-config/{k}'")

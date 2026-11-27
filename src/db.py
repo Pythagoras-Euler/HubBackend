@@ -20,6 +20,8 @@ def init(config, version):
     # we do not use master db pool here
     conn = pymysql.connect(host = config.db_host, port = config.db_port, user = config.db_user, passwd = config.db_password, db = config.db_name)
     cur = conn.cursor()
+    from announcement_languages import SCHEMA
+    cur.execute(SCHEMA)
 
     # DATA DIRECTORY is an optional legacy optimization. Managed MariaDB
     # services generally do not expose a server-side path or grant FILE.

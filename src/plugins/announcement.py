@@ -9,6 +9,7 @@ from fastapi import Header, Request, Query, Response
 
 import multilang as ml
 from functions import *
+from announcement_languages import AnnouncementValidationError, validate_text, validate_integer, normalize_language, validate_versions, load_metadata, save_metadata, localize, matching_forwards
 
 async def get_types(request: Request):
     app = request.app
@@ -103,9 +104,10 @@ async def get_list(request: Request, response: Response, authorization: str = He
 
     await app.db.execute(dhrid, f"SELECT title, content, announcement_type, timestamp, userid, announcementid, is_private, orderid, is_pinned FROM announcement WHERE announcementid >= 0 {limit} ORDER BY is_pinned DESC, {order_by} {order}, announcementid DESC LIMIT {base_rows + max(page-1, 0) * page_size}, {page_size}")
     t = await app.db.fetchall(dhrid)
+    metadata = await load_metadata(app.db, dhrid, [tt[5] for tt in t])
     ret = []
     for tt in t:
-        ret.append({"announcementid": tt[5], "title": tt[0], "content": decompress(tt[1]), "author": await GetUserInfo(request, userid = tt[4]), "type": get_type(request, tt[2], aulanguage), "is_private": TF[tt[6]], "orderid": tt[7], "is_pinned": TF[tt[8]], "timestamp": tt[3]})
+        ret.append(localize({"announcementid": tt[5], "title": tt[0], "content": decompress(tt[1]), "author": await GetUserInfo(request, userid = tt[4]), "type": get_type(request, tt[2], aulanguage), "is_private": TF[tt[6]], "orderid": tt[7], "is_pinned": TF[tt[8]], "timestamp": tt[3]}, metadata.get(tt[5]), aulanguage or ml.get_lang(request), app.config.language))
 
     await app.db.execute(dhrid, f"SELECT COUNT(*) FROM announcement WHERE announcementid >= 0 {limit}")
     t = await app.db.fetchall(dhrid)
@@ -144,7 +146,30 @@ async def get_announcement(request: Request, response: Response, announcementid:
         return {"error": ml.tr(request, "announcement_not_found", force_lang = aulanguage)}
     tt = t[0]
 
-    return {"announcementid": tt[5], "title": tt[0], "content": decompress(tt[1]), "author": await GetUserInfo(request, userid = tt[4]), "type": get_type(request, tt[2], aulanguage), "is_private": TF[tt[6]], "orderid": tt[7], "is_pinned": TF[tt[8]], "timestamp": tt[3]}
+    if tt[6] and (authorization is None or au["userid"] is None or au["userid"] < 0):
+        response.status_code = 404
+        return {"error": ml.tr(request, "announcement_not_found")}
+    metadata = await load_metadata(app.db, dhrid, [announcementid])
+    return localize({"announcementid": tt[5], "title": tt[0], "content": decompress(tt[1]), "author": await GetUserInfo(request, userid = tt[4]), "type": get_type(request, tt[2], aulanguage), "is_private": TF[tt[6]], "orderid": tt[7], "is_pinned": TF[tt[8]], "timestamp": tt[3]}, metadata.get(announcementid), aulanguage or ml.get_lang(request), app.config.language)
+
+async def publish_versions(request, au, announcementid, versions, tatype, is_private):
+    app = request.app
+    author = await GetUserInfo(request, userid=au["userid"], is_internal_function=True)
+    for language, version in versions.items():
+        await notification_to_everyone(request, "new_announcement",
+            ml.spl("new_announcement_with_title", var={"title": version["title"]}),
+            discord_embed={"title": version["title"], "description": version["content"],
+                "footer": {"text": author["name"], "icon_url": author["avatar"]}},
+            only_to_members=bool(is_private), target_language=language)
+    for meta, language, version in matching_forwards(app.config.announcement_forwarding, versions, is_private, app.config.language):
+        variables = {"mention": f"<@{au['discordid']}>", "name": au["name"],
+            "userid": au["userid"], "uid": au["uid"], "avatar": validateUrl(au["avatar"]),
+            "id": announcementid, "title": version["title"], "content": version["content"],
+            "description": version["content"], "type": tatype["name"], "language": language}
+        def setvar(message):
+            import re
+            return re.sub(r"\{([a-z_]+)\}", lambda match: str(variables.get(match[1], match[0])), message)
+        await AutoMessage(app, Dict2Obj(meta), setvar)
 
 async def post_announcement(request: Request, response: Response, authorization: str = Header(None)):
     app = request.app
@@ -165,15 +190,10 @@ async def post_announcement(request: Request, response: Response, authorization:
 
     data = await request.json()
     try:
-        title = data["title"]
-        content = data["content"]
-        if len(data["title"]) > 200:
-            response.status_code = 400
-            return {"error": ml.tr(request, "content_too_long", var = {"item": "title", "limit": "200"}, force_lang = au["language"])}
-        if len(data["content"]) > 2000:
-            response.status_code = 400
-            return {"error": ml.tr(request, "content_too_long", var = {"item": "content", "limit": "2,000"}, force_lang = au["language"])}
-        announcement_type = int(data["type"])
+        title = data.get("title")
+        content = data.get("content")
+        validate_text(title, content, data.get("language"))
+        announcement_type = validate_integer(data.get("type"), "type")
         if abs(announcement_type) > 2147483647:
             response.status_code = 400
             return {"error": ml.tr(request, "value_too_large", var = {"item": "type", "limit": "2,147,483,647"}, force_lang = au["language"])}
@@ -184,14 +204,17 @@ async def post_announcement(request: Request, response: Response, authorization:
             data["orderid"] = 0
         if "is_pinned" not in data.keys():
             data["is_pinned"] = False
-        orderid = int(data["orderid"])
+        orderid = validate_integer(data["orderid"], "order")
         if abs(orderid) > 2147483647:
             response.status_code = 400
             return {"error": ml.tr(request, "value_too_large", var = {"item": "orderid", "limit": "2,147,483,647"}, force_lang = au["language"])}
         is_pinned = int(bool(data["is_pinned"]))
-    except:
+    except AnnouncementValidationError as exc:
         response.status_code = 400
-        return {"error": ml.tr(request, "bad_json", force_lang = au["language"])}
+        return exc.details
+    except (KeyError, TypeError, ValueError, AttributeError):
+        response.status_code = 400
+        return {"error": ml.tr(request, "bad_json", force_lang = au["language"]), "error_code": "announcement_payload_invalid"}
 
     tatype = None
     for atype in app.config.announcement_types:
@@ -200,7 +223,7 @@ async def post_announcement(request: Request, response: Response, authorization:
             break
     if tatype is None:
         response.status_code = 400
-        return {"error": ml.tr(request, "unknown_announcement_type", force_lang = au["language"])}
+        return {"error": ml.tr(request, "unknown_announcement_type", force_lang = au["language"]), "error_code": "announcement_type_invalid"}
     ok = False
     for role in au["roles"]:
         if role in tatype["staff_role_ids"]:
@@ -209,26 +232,24 @@ async def post_announcement(request: Request, response: Response, authorization:
         response.status_code = 403
         return {"error": ml.tr(request, "no_access_to_resource", force_lang = au["language"])}
 
+    try:
+        validate_text(title, content, data.get("language"))
+        language, translations = validate_versions(data, normalize_language(au["language"] or app.config.language))
+    except AnnouncementValidationError as exc:
+        response.status_code = 400
+        return exc.details
+
     timestamp = int(time.time())
 
     await app.db.execute(dhrid, f"INSERT INTO announcement(userid, title, content, announcement_type, timestamp, is_private, orderid, is_pinned) VALUES ({au['userid']}, '{convertQuotation(title)}', '{convertQuotation(compress(content))}', {announcement_type}, {timestamp}, {is_private}, {orderid}, {is_pinned})")
-    await app.db.commit(dhrid)
     await app.db.execute(dhrid, "SELECT LAST_INSERT_ID();")
     announcementid = (await app.db.fetchone(dhrid))[0]
+    await save_metadata(app.db, dhrid, announcementid, language, translations)
+    await app.db.commit(dhrid)
     await AuditLog(request, au["uid"], "announcement", ml.ctr(request, "created_announcement", var = {"id": announcementid}))
 
-    author = await GetUserInfo(request, userid = au["userid"], is_internal_function = True)
-    await notification_to_everyone(request, "new_announcement", ml.spl("new_announcement_with_title", var = {"title": title}), discord_embed = {"title": title, "description": content, "footer": {"text": author["name"], "icon_url": author["avatar"]}}, only_to_members=is_private)
-
-    def setvar(msg):
-        return msg.replace("{mention}", f"<@{au['discordid']}>").replace("{name}", au['name']).replace("{userid}", str(au['userid'])).replace("{uid}", str(au['uid'])).replace("{avatar}", validateUrl(au['avatar'])).replace("{id}", str(announcementid)).replace("{title}", title).replace("{content}", content).replace("{type}", tatype["name"])
-
-    for meta in app.config.announcement_forwarding:
-        meta = Dict2Obj(meta)
-        if meta.is_private is not None and int(meta.is_private) != is_private:
-            continue
-        if meta.webhook_url != "" or meta.channel_id != "":
-            await AutoMessage(app, meta, setvar)
+    versions = {language: {"title": title, "content": content}, **translations}
+    await publish_versions(request, au, announcementid, versions, tatype, is_private)
 
     return {"announcementid": announcementid}
 
@@ -250,7 +271,7 @@ async def patch_announcement(request: Request, response: Response, announcementi
         return au
     au["roles"]
 
-    await app.db.execute(dhrid, f"SELECT title, content, announcement_type, is_private, orderid, is_pinned FROM announcement WHERE announcementid = {announcementid} AND announcementid >= 0")
+    await app.db.execute(dhrid, f"SELECT title, content, announcement_type, is_private, orderid, is_pinned FROM announcement WHERE announcementid = {announcementid} AND announcementid >= 0 FOR UPDATE")
     t = await app.db.fetchall(dhrid)
     if len(t) == 0:
         response.status_code = 404
@@ -277,31 +298,28 @@ async def patch_announcement(request: Request, response: Response, announcementi
     try:
         if "title" in data.keys():
             title = data["title"]
-            if len(data["title"]) > 200:
-                response.status_code = 400
-                return {"error": ml.tr(request, "content_too_long", var = {"item": "title", "limit": "200"}, force_lang = au["language"])}
         if "content" in data.keys():
             content = data["content"]
-            if len(data["content"]) > 2000:
-                response.status_code = 400
-                return {"error": ml.tr(request, "content_too_long", var = {"item": "content", "limit": "2,000"}, force_lang = au["language"])}
         if "type" in data.keys():
-            announcement_type = int(data["type"])
+            announcement_type = validate_integer(data.get("type"), "type")
             if abs(announcement_type) > 2147483647:
                 response.status_code = 400
                 return {"error": ml.tr(request, "value_too_large", var = {"item": "type", "limit": "2,147,483,647"}, force_lang = au["language"])}
         if "is_private" in data.keys():
             is_private = int(bool(data["is_private"]))
         if "orderid" in data.keys():
-            orderid = int(data["orderid"])
+            orderid = validate_integer(data["orderid"], "order")
             if abs(orderid) > 2147483647:
                 response.status_code = 400
                 return {"error": ml.tr(request, "value_too_large", var = {"item": "orderid", "limit": "2,147,483,647"}, force_lang = au["language"])}
         if "is_pinned" in data.keys():
             is_pinned = int(bool(data["is_pinned"]))
-    except:
+    except AnnouncementValidationError as exc:
         response.status_code = 400
-        return {"error": ml.tr(request, "bad_json", force_lang = au["language"])}
+        return exc.details
+    except (KeyError, TypeError, ValueError, AttributeError):
+        response.status_code = 400
+        return {"error": ml.tr(request, "bad_json", force_lang = au["language"]), "error_code": "announcement_payload_invalid"}
 
     # check if announcement new type can be modified by current staff
     tatype = None
@@ -311,7 +329,7 @@ async def patch_announcement(request: Request, response: Response, announcementi
             break
     if tatype is None:
         response.status_code = 400
-        return {"error": ml.tr(request, "unknown_announcement_type", force_lang = au["language"])}
+        return {"error": ml.tr(request, "unknown_announcement_type", force_lang = au["language"]), "error_code": "announcement_type_invalid"}
     ok = False
     for role in au["roles"]:
         if role in tatype["staff_role_ids"]:
@@ -320,9 +338,27 @@ async def patch_announcement(request: Request, response: Response, announcementi
         response.status_code = 403
         return {"error": ml.tr(request, "no_access_to_resource", force_lang = au["language"])}
 
+    metadata = (await load_metadata(app.db, dhrid, [announcementid], for_update=True)).get(announcementid, {})
+    old_language = metadata.get("language")
+    old_translations = metadata.get("translations", {})
+    try:
+        validate_text(title, content, data.get("language"))
+        language, translations = validate_versions(data, old_language or normalize_language(au["language"] or app.config.language), old_translations)
+        if old_language and language != old_language:
+            raise AnnouncementValidationError("announcement_language_locked", "The original language cannot change after it has been assigned")
+    except AnnouncementValidationError as exc:
+        response.status_code = 400
+        return exc.details
+    await save_metadata(app.db, dhrid, announcementid, language, translations)
+
     await app.db.execute(dhrid, f"UPDATE announcement SET title = '{convertQuotation(title)}', content = '{convertQuotation(compress(content))}', announcement_type = {announcement_type}, is_private = {is_private}, orderid = {orderid}, is_pinned = {is_pinned} WHERE announcementid = {announcementid}")
     await AuditLog(request, au["uid"], "announcement", ml.ctr(request, "updated_announcement", var = {"id": announcementid}))
     await app.db.commit(dhrid)
+
+    # Existing-language edits and legacy language tagging must not rebroadcast.
+    added = {lang: version for lang, version in translations.items() if lang not in old_translations}
+    if added:
+        await publish_versions(request, au, announcementid, added, tatype, is_private)
 
     return Response(status_code=204)
 

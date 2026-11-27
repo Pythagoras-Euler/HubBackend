@@ -232,7 +232,11 @@ async def get_summary(request: Request, response: Response, authorization: str =
         ret = app.redis.hgetall(f"stats:{idx}:{-1 if userid is None else userid}")
         if ret:
             # app.redis.expire(f"stats:{idx}:{-1 if userid is None else userid}", 60)
-            return deflatten_dict(ret, intify = True)
+            result = deflatten_dict(ret, intify = True)
+            if userid is None:
+                from functions.fleet_population import public_population
+                result['user'] = public_population(app)
+            return result
 
     # clear statistics cache
     keys = app.redis.keys("stats:*:*")
@@ -408,6 +412,9 @@ async def get_summary(request: Request, response: Response, authorization: str =
     app.redis.zadd("stats:before", {dhrid: before})
 
     ret["cache"] = None
+    if userid is None:
+        from functions.fleet_population import public_population
+        ret['user'] = public_population(app)
     return ret
 
 async def get_chart(request: Request, response: Response, authorization: Optional[str] = Header(None), \
