@@ -47,6 +47,26 @@ class MapInfoTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 self.ns["validate_metadata"]({**self.metadata, **changes})
 
+    def test_server_online_count_preserves_zero_and_map_id(self):
+        base = dict(id=4, name="Simulation 1", game="ETS2", online=True, mapid=2)
+        for players in [0, 1140, None, -1, True, "100"]:
+            result = self.ns["normalize_servers"]({"response": [{**base, "players": players}]})
+            self.assertEqual(result[0]["mapid"], 2)
+            expected = players if type(players) is int and players >= 0 else None
+            self.assertEqual(result[0]["players"], expected)
+
+    async def test_server_count_is_shared_and_refreshed_after_thirty_seconds(self):
+        self.fetch.return_value = SimpleNamespace(status_code=200, json=lambda: {
+            "response": [dict(id=4, name="Simulation 1", game="ETS2", mapid=2, players=100)]})
+        first = await self.ns["get_tmp_servers"](None, self.response)
+        self.assertEqual(first["servers"][0]["players"], 100)
+        await self.ns["get_tmp_servers"](None, self.response)
+        self.fetch.assert_awaited_once()
+        self.assertLessEqual(self.ns["_server_cache"][0] - time.monotonic(), 30)
+        self.ns["_server_cache"] = (time.monotonic() - 1, first["servers"])
+        await self.ns["get_tmp_servers"](None, self.response)
+        self.assertEqual(self.fetch.await_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

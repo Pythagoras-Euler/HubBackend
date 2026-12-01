@@ -59,7 +59,11 @@ def normalize_servers(payload):
             continue
         # Server IDs and live-map IDs are distinct (Simulation 1: 4 vs 2).
         mid = server.get('mapid')
-        result.append({k: server.get(k) for k in ('id','name','game','online','promods','displayorder')} | {'mapid':mid if type(mid) is int and mid > 0 else None})
+        players = server.get('players')
+        result.append({k: server.get(k) for k in ('id','name','game','online','promods','displayorder')} | {
+            'mapid': mid if type(mid) is int and mid > 0 else None,
+            'players': players if type(players) is int and players >= 0 else None,
+        })
     return sorted(result, key=lambda s:(s.get('displayorder') or 0,s['id']))
 
 
@@ -71,7 +75,7 @@ async def get_tmp_servers(request: Request, response: Response):
                 upstream = await arequests.get(None, 'https://api.truckersmp.com/v2/servers', timeout=10)
                 if upstream.status_code != 200:raise ValueError('Server list unavailable')
                 data = normalize_servers(upstream.json())
-                _server_cache = (time.monotonic()+300,data)
+                _server_cache = (time.monotonic()+30,data)
             except Exception:
                 if _server_cache is not None:return {'servers':_server_cache[1],'stale':True}
                 response.status_code=502
