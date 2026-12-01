@@ -30,6 +30,7 @@ async def get_settings(request: Request, response: Response, authorization: str 
                        'cargo':(raw.get('cargo') or {}).get('name'),
                        'start_time':(raw.get('realtime') or {}).get('start')})
     return {'configured': bool(key), 'sync': app.redis.hgetall('truckershub-import-status'), 'issues':issues,
+            'notifications': app.redis.hgetall('truckershub-notification-status'),
             'webhook_path': '/truckershub/update?token=' + webhook_token(key) if key else None}
 
 

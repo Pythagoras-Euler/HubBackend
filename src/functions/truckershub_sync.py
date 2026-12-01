@@ -44,6 +44,92 @@ async def import_job(request, raw):
                                 allow_external_driver=True,historical=True)
 
 
+async def process_webhooks(request):
+    """Process recent terminal events before the slower company-history sweep."""
+    from truckershub_import import event_type
+    app, rid = request.app, request.state.dhrid
+    key = await get_key(app, rid)
+    if not key:
+        return
+    lock = app.redis.lock('truckershub-webhook-import', timeout=120, blocking=False)
+    if not lock.acquire(blocking=False):
+        return
+    try:
+        now = int(time.time())
+        await app.db.execute(rid, """SELECT i.id,i.payload,COALESCE(a.attempts,0)
+            FROM tracker_inbox i JOIN tracker_notification_start s ON s.provider=i.provider
+            LEFT JOIN truckershub_webhook_attempt a ON a.receipt_id=i.id
+            WHERE i.provider='truckershub' AND i.processed_at IS NULL AND i.received_at>=s.enabled_at
+            AND COALESCE(a.next_attempt,0)<=%s ORDER BY i.id LIMIT 10""", (now,))
+        rows = await app.db.fetchall(rid)
+        await app.db.commit(rid)
+        for receipt, payload, attempts in rows:
+            if not lock.owned():
+                break
+            lock.extend(120, replace_ttl=True)
+            try:
+                event = json.loads(decompress(payload))
+                kind = event_type(event.get('type'))
+                if kind not in ('jobdelivered', 'jobcompleted', 'jobcancelled', 'jobcanceled'):
+                    # Started/telemetry events are not completed deliveries.
+                    await app.db.execute(rid, 'UPDATE tracker_inbox SET processed_at=%s WHERE id=%s',
+                                         (int(time.time()), receipt))
+                    await app.db.commit(rid)
+                    continue
+                data = event.get('data') or {}
+                sid = data.get('jobID') if isinstance(data, dict) else None
+                if isinstance(sid, bool) or not str(sid).isascii() or not str(sid).isdigit() or not 0 < int(sid) < 2**63:
+                    raise ValueError('Invalid webhook job ID')
+                # Event fields only identify a job. All delivery/driver data comes
+                # from the authenticated company API, including an exact ID check.
+                raw = await api_get(app, rid, key, f'jobs/{int(sid)}')
+                if not lock.owned():
+                    raise RuntimeError('Webhook import lease expired')
+                if not isinstance(raw, dict) or str(raw.get('jobID')) != str(sid):
+                    raise ValueError('Job ID mismatch')
+                if job_status(raw) == 'in_progress':
+                    raise ValueError('Completion is not yet visible in the API')
+                result = await import_job(request, raw)
+                if len(result) != 4 and result[0] != 409:
+                    raise ValueError('Job awaits review' if result[0] == 422 else 'Job rejected')
+                await app.db.execute(rid, 'UPDATE tracker_inbox SET processed_at=%s WHERE id=%s',
+                                     (int(time.time()), receipt))
+                await app.db.execute(rid, 'DELETE FROM truckershub_webhook_attempt WHERE receipt_id=%s', (receipt,))
+                await app.db.commit(rid)
+            except Exception as exc:
+                await app.db.execute(rid, 'ROLLBACK')
+                delay = min(5 * 2 ** min(attempts, 6), 300)
+                error = str(exc) if isinstance(exc, RuntimeError) and str(exc).startswith('TruckersHub HTTP ') else type(exc).__name__
+                await app.db.execute(rid, """INSERT INTO truckershub_webhook_attempt
+                    (receipt_id,attempts,next_attempt,last_error) VALUES (%s,1,%s,%s)
+                    ON DUPLICATE KEY UPDATE attempts=attempts+1,next_attempt=VALUES(next_attempt),last_error=VALUES(last_error)""",
+                                     (receipt, int(time.time()) + delay, error[:64]))
+                await app.db.commit(rid)
+                if error.startswith('TruckersHub HTTP '):
+                    # Respect provider errors without trying every pending job.
+                    app.redis.set('truckershub-webhook-cooldown', '1', ex=delay)
+                    break
+    finally:
+        if lock.owned():
+            lock.release()
+
+
+async def webhook_loop(app):
+    while True:
+        rid = genrid()
+        request = Request(scope={'type': 'http', 'app': app, 'headers': [], 'mocked': True})
+        request.state.dhrid = rid
+        try:
+            if not app.redis.get('truckershub-webhook-cooldown'):
+                await app.db.new_conn(rid, db_name=app.config.db_name)
+                await process_webhooks(request)
+        except Exception as exc:
+            logger.warning('TruckersHub webhook worker: %s', type(exc).__name__)
+        finally:
+            await app.db.close_conn(rid)
+        await asyncio.sleep(2)
+
+
 async def month_jobs(app, rid, key, year, month):
     page = 1
     while True:

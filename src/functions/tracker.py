@@ -939,6 +939,11 @@ async def _handle_new_job(request, original_data, converted_data, tracker, bypas
         if tracker in ('trucky','truckershub'):
             from functions.tracker_sources import save_source
             await save_source(app,dhrid,tracker,logid_tracker,logid,payload=compress(json.dumps(original_data)))
+        if tracker == 'truckershub' and isdelivered and not external_driver:
+            # Notification eligibility is separate from historical rewards/economy.
+            # The outbox shares this INSERT transaction, so a crash cannot lose it.
+            from functions.truckershub_notify import enqueue
+            await enqueue(request, logid, public_id, username, data, driven_distance, revenue)
         await app.db.commit(dhrid)
 
         if not external_driver and not historical:

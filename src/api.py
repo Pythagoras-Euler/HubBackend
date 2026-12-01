@@ -26,6 +26,8 @@ async def startup_event(app):
     from public_ids import PublicIDs
     app.public_ids = PublicIDs.from_env()
     await app.db.create_pool()
+    from functions.truckershub_notify import prepare as prepare_truckershub_notifications
+    await prepare_truckershub_notifications(app)
     from announcement_languages import SCHEMA
     await app.db.new_conn("announcement-schema", db_name=app.config.db_name)
     try:
@@ -65,6 +67,10 @@ async def startup_event(app):
     loop.create_task(sync_loop(app))
     from functions.truckershub_sync import sync_loop as truckershub_loop
     loop.create_task(truckershub_loop(app))
+    from functions.truckershub_sync import webhook_loop
+    from functions.truckershub_notify import notification_loop
+    loop.create_task(webhook_loop(app))
+    loop.create_task(notification_loop(app))
     from functions.active_deliveries import sync_loop as active_loop
     loop.create_task(active_loop(app))
     from functions.truckersmp_identity import sync_loop as tmp_identity_loop
