@@ -26,6 +26,18 @@ def public_client_config(config):
                                if item.get('visible', True) or item.get('pinned', False)]}
 
 
+def valid_login_hero_url(value):
+    if not isinstance(value, str) or len(value) > 2048:
+        return False
+    if not value.strip():
+        return True
+    try:
+        url = urlparse(value.strip())
+        return url.scheme in ("http", "https") and bool(url.hostname) and not url.username and not url.password
+    except ValueError:
+        return False
+
+
 async def get_client_global_config(request: Request, response: Response, authorization: str = Header(None)):
     app = request.app
     dhrid = request.state.dhrid
@@ -105,9 +117,15 @@ async def patch_client_global_config(request: Request, response: Response, autho
 
     data = await request.json()
     incoming_config = data.get("config") if isinstance(data, dict) else None
-    if not isinstance(incoming_config, dict) or ("ui_style" in incoming_config and incoming_config["ui_style"] not in ("classic", "dispatch")):
+    if not isinstance(incoming_config, dict) or ("ui_style" in incoming_config and incoming_config["ui_style"] not in ("classic", "dispatch", "deepblue")):
         response.status_code = 400
         return {"error": "Invalid client UI style or configuration."}
+
+    if "login_hero_url" in incoming_config:
+        if not valid_login_hero_url(incoming_config["login_hero_url"]):
+            response.status_code = 400
+            return {"error": "Login image URL must be an absolute HTTP/HTTPS URL or empty."}
+        incoming_config["login_hero_url"] = incoming_config["login_hero_url"].strip()
 
     for key in ["logo", "banner", "bgimage"]:
         if key not in data["assets"] or data["assets"][key] == "":
@@ -129,7 +147,7 @@ async def patch_client_global_config(request: Request, response: Response, autho
 
     try:
         newconfig = data["config"]
-        whitelist = ["abbr", "name", "color", "name_color", "theme_main_color", "theme_background_color", "theme_darken_ratio", "ui_style", "distance_unit", "use_highest_role_color", "domain", "api_host", "plugins", "logo_key", "banner_key", "bgimage_key", "truckersmp_vtc_id", "gallery"]
+        whitelist = ["abbr", "name", "color", "name_color", "theme_main_color", "theme_background_color", "theme_darken_ratio", "ui_style", "login_hero_url", "distance_unit", "use_highest_role_color", "domain", "api_host", "plugins", "logo_key", "banner_key", "bgimage_key", "truckersmp_vtc_id", "gallery"]
         blacklist = ["abbr", "domain", "api_host", "plugins", "logo_key", "banner_key", "bgimage_key", "gallery"]
 
         keys = list(newconfig.keys())
