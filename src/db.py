@@ -265,6 +265,8 @@ def init(config, version):
     prepare_tracker_schema(cur)
     from public_id_migration import prepare
     prepare(cur, public_ids)
+    from event_slot_schema import prepare as prepare_event_slots
+    prepare_event_slots(cur)
     conn.commit()
     cur.close()
     conn.close()

@@ -53,6 +53,9 @@ async def startup_event(app):
     finally:
         await app.db.close_conn(rid)
 
+    from event_slot_schema import prepare_startup as prepare_event_slots
+    await prepare_event_slots(app)
+
     loop = asyncio.get_event_loop()
 
     loop.create_task(DetectConfigChanges(app))

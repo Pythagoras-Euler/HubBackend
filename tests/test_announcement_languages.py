@@ -21,7 +21,9 @@ class Response:
 SRC = Path(__file__).resolve().parents[1] / 'src'
 sys.path.insert(0, str(SRC))
 from announcement_languages import (validate_versions, normalize_language, localize,
-                                   matching_forwards, load_metadata, save_metadata)
+                                   matching_forwards, load_metadata, save_metadata,
+                                   validate_text, validate_integer, AnnouncementValidationError,
+                                   CONTENT_LIMIT)
 
 
 class LanguageTests(unittest.TestCase):
@@ -48,7 +50,7 @@ class LanguageTests(unittest.TestCase):
         for data in ({'language': 'fr'}, {'translations': []}, {'translations': {'fr': {}}},
                      {'translations': {'zh': {'title': 'x', 'content': 'y'}}},
                      {'translations': {'en': {'title': '', 'content': 'y'}}},
-                     {'translations': {'en': {'title': 'x', 'content': 'y' * 2001}}}):
+                     {'translations': {'en': {'title': 'x', 'content': 'y' * (CONTENT_LIMIT + 1)}}}):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 validate_versions(data, 'zh')
 
@@ -80,6 +82,8 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
             ratelimit=AsyncMock(return_value=(False, {})), auth=AsyncMock(return_value=self.au),
             checkPerm=lambda *a: permitted, ml=SimpleNamespace(tr=lambda *a, **kw: a[1], ctr=lambda *a, **kw: a[1]),
             normalize_language=normalize_language, validate_versions=validate_versions,
+            validate_text=validate_text, validate_integer=validate_integer,
+            AnnouncementValidationError=AnnouncementValidationError,
             load_metadata=self.meta, save_metadata=self.save, publish_versions=self.publish,
             decompress=lambda v:v, compress=lambda v:v, convertQuotation=lambda v:v,
             AuditLog=AsyncMock())
